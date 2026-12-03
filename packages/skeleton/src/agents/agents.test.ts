@@ -18,6 +18,10 @@ const specArb: fc.Arbitrary<AgentSpec> = fc.record({
   mcpServer: fc.stringMatching(/^[a-z][a-z0-9-]{0,15}$/),
   mcpCommand: fc.stringMatching(/^[a-z]+ [a-z./-]+$/),
   tools: fc.uniqueArray(fc.stringMatching(/^[a-z][a-z0-9_]{0,15}$/), { minLength: 1, maxLength: 6 }),
+  capabilities: fc.constant([]),
+  writePaths: fc.constant([]),
+  shellAllow: fc.constant([]),
+  shellDeny: fc.constant([]),
   prompt: fc.string({ minLength: 1 }).filter((s) => !s.includes('\r') && !s.endsWith('\n')),
 });
 
@@ -42,6 +46,7 @@ describe('adapters', () => {
   const spec = parseAgentSpec(formatAgentSpec({
     name: 'demo', description: 'Demo agent', welcome: 'Hi', mcpServer: 'demo-server',
     mcpCommand: 'node demo/launch.cjs', tools: ['detect_objects', 'count_objects'], prompt: 'You are a demo.',
+    capabilities: [], writePaths: [], shellAllow: [], shellDeny: [],
   }));
   const files = Object.fromEntries(generateAgentFiles([spec]).map((f) => [f.path, f.content]));
 
@@ -66,6 +71,61 @@ describe('adapters', () => {
   it('filters by client and rejects an unknown one', () => {
     expect(generateAgentFiles([spec], { only: ['prompt'] }).map((f) => f.path)).toEqual(['agents/generated/demo.system-prompt.md']);
     expect(() => generateAgentFiles([spec], { only: ['nope'] })).toThrow(/Unknown client: nope/);
+  });
+});
+
+const devSpec: AgentSpec = {
+  name: 'builder', description: 'Builds things', welcome: 'Ready', tools: [], prompt: 'You build.',
+  capabilities: ['read', 'search', 'write', 'shell'],
+  writePaths: ['apps/**', 'agents/**'], shellAllow: ['pnpm test', 'pnpm vitest run *'], shellDeny: ['git push *'],
+};
+describe('developer agents (no MCP server)', () => {
+  const files = Object.fromEntries(generateAgentFiles([devSpec]).map((f) => [f.path, f.content]));
+  it('round-trips through the AGENT.md format', () => {
+    expect(parseAgentSpec(formatAgentSpec(devSpec))).toEqual(devSpec);
+  });
+  it('writes no MCP config, because there is no server to start', () => {
+    expect(Object.keys(files).sort()).toEqual([
+      '.claude/agents/builder.md', '.cursor/rules/builder.mdc', '.kiro/agents/builder.json', 'agents/generated/builder.system-prompt.md',
+    ]);
+  });
+  it('maps abilities and limits to Kiro tools and permission rules', () => {
+    const kiro = JSON.parse(files['.kiro/agents/builder.json']!);
+    expect(kiro.tools).toEqual(['fs_read', 'fs_write', 'execute_bash', 'grep', 'glob']);
+    expect(kiro).not.toHaveProperty('mcpServers');
+    expect(kiro.prompt).toBe('You build.');
+    expect(kiro.permissions.rules).toEqual([
+      { capability: 'fs_read', match: ['**'], effect: 'allow' },
+      { capability: 'fs_write', match: ['apps/**', 'agents/**'], effect: 'allow' },
+      { capability: 'execute_bash', match: ['pnpm test', 'pnpm vitest run *'], effect: 'allow' },
+      { capability: 'execute_bash', match: ['git push *'], effect: 'deny' },
+    ]);
+  });
+  it('maps abilities to Claude Code tools and says the limits in words for clients that cannot enforce them', () => {
+    expect(files['.claude/agents/builder.md']).toContain('tools: Read, Grep, Glob, Write, Edit, Bash');
+    for (const path of ['.claude/agents/builder.md', '.cursor/rules/builder.mdc', 'agents/generated/builder.system-prompt.md']) {
+      expect(files[path], path).toContain('Write only to files that match: apps/**, agents/**.');
+      expect(files[path], path).toContain('Never run: git push *.');
+    }
+  });
+  it('keeps a combined agent working: MCP tools and built-in abilities together', () => {
+    const both = { ...devSpec, mcpServer: 'srv', mcpCommand: 'node x.cjs', tools: ['t'], capabilities: ['read' as const], writePaths: [], shellAllow: [], shellDeny: [] };
+    const out = Object.fromEntries(generateAgentFiles([both]).map((f) => [f.path, f.content]));
+    expect(JSON.parse(out['.kiro/agents/builder.json']!).tools).toEqual(['@srv/t', 'fs_read']);
+    expect(out['.claude/agents/builder.md']).toContain('tools: Read, mcp__srv__t');
+    expect(out['.mcp.json']).toContain('"srv"');
+  });
+  it('refuses unlimited write or shell access and other unsafe specs', () => {
+    const base = '---\nname: a\ndescription: d\nwelcome: w\ncapabilities:\n  - write\nwrite_paths:\n  - apps/**\n---\nhi\n';
+    expect(() => parseAgentSpec(base)).not.toThrow();
+    expect(() => parseAgentSpec(base.replace('write_paths:\n  - apps/**\n', ''))).toThrow(/needs write_paths/);
+    expect(() => parseAgentSpec(base.replace('apps/**', '**'))).toThrow(/too broad/);
+    expect(() => parseAgentSpec(base.replace('apps/**', '../x/**'))).toThrow(/too broad/);
+    expect(() => parseAgentSpec(base.replace('  - write\nwrite_paths:\n  - apps/**\n', '  - shell\n'))).toThrow(/needs shell_allow/);
+    expect(() => parseAgentSpec(base.replace('  - write', '  - shell').replace('write_paths:\n  - apps/**', 'shell_allow:\n  - ls; rm x'))).toThrow(/metacharacter/);
+    expect(() => parseAgentSpec(base.replace('  - write', '  - root'))).toThrow(/Unknown capability/);
+    expect(() => parseAgentSpec('---\nname: a\ndescription: d\nwelcome: w\n---\nhi\n')).toThrow(/MCP tools or at least one capability/);
+    expect(() => parseAgentSpec('---\nname: a\ndescription: d\nwelcome: w\ntools:\n  - t\n---\nhi\n')).toThrow(/mcp_server/);
   });
 });
 

@@ -69,6 +69,10 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         mcpServer: server,
         mcpCommand: values.command ?? `node ${server}/mcp-launch.cjs`,
         tools: ['detect_objects'],
+        capabilities: [],
+        writePaths: [],
+        shellAllow: [],
+        shellDeny: [],
         prompt: `You are ... Describe the persona and how to work here.\n\nYou can only use these tools: detect_objects.\n\nRules:\n- Always call a tool before describing anything.\n- If a tool returns an error, say what it says and suggest a fix.`,
       };
       parseAgentSpec(formatAgentSpec(spec)); // validates the name before writing

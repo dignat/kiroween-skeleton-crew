@@ -59,7 +59,9 @@ describe('App_Agent template (Requirement 4.5)', () => {
 });
 
 describe('app-generator template', () => {
-  const generator = JSON.parse(readFileSync(fileURLToPath(new URL('../../../agent-template/app-generator.template.json', import.meta.url)), 'utf8')) as {
+  const spec = parseAgentSpec(readFileSync(fileURLToPath(new URL('../../../agent-template/app-generator.template.md', import.meta.url)), 'utf8'));
+  const [kiroFile] = generateAgentFiles([spec], { only: ['kiro'] });
+  const generator = JSON.parse(kiroFile!.content) as {
     name: string;
     prompt: string;
     includeMcpJson: boolean;
@@ -85,10 +87,18 @@ describe('app-generator template', () => {
     expect(generator.prompt).toContain('app-agent.template.md');
     expect(generator.prompt).toContain('skeleton-agents generate');
   });
-
   it('only tells the agent to copy templates that ship in the package', () => {
     for (const file of generator.prompt.match(/agent-template\/[\w-]+(?:\.[\w-]+)+/g) ?? []) {
       expect(existsSync(fileURLToPath(new URL(`../../../${file}`, import.meta.url))), file).toBe(true);
+    }
+  });
+  it('gives other clients the same prompt and states the limits in words, since they cannot enforce them', () => {
+    const [claude, cursor, prompt] = generateAgentFiles([spec], { only: ['claude', 'cursor', 'prompt'] });
+    expect(claude!.content).toContain('tools: Read, Grep, Glob, Write, Edit, Bash');
+    for (const file of [claude!, cursor!, prompt!]) {
+      expect(file.content).toContain(spec.prompt);
+      expect(file.content).toContain('Write only to files that match: ');
+      expect(file.content).toContain('Never run: git push *');
     }
   });
 });
