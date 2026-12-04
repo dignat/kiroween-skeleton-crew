@@ -82,6 +82,25 @@ describe('createNodeImageDecoder: files', () => {
     await expect(decode()({ kind: 'filePath', path: join(root, 'escape', 'secret.png') })).rejects.toBeInstanceOf(ImageAccessError);
   });
 
+  it('gives the same error for a missing file and an existing file outside the folder, without the folder path', async () => {
+    const messages: string[] = [];
+    for (const path of [join(outside, 'secret.png'), join(outside, 'missing.png'), '../outside/secret.png', '../outside/missing.png', join(root, 'escape', 'secret.png')]) {
+      const error = await decode()({ kind: 'filePath', path }).catch((e: unknown) => e as Error);
+      expect(error).toBeInstanceOf(ImageAccessError);
+      const message = (error as Error).message;
+      expect(message.replace(path, '<path>')).not.toContain(root); // only the caller's own typed path may appear
+      expect(message).toMatch(/not found, not readable, or outside the allowed folder/);
+      messages.push(message.replace(path, '<path>'));
+    }
+    expect(new Set(messages).size).toBe(1);
+  });
+  it('still allows a path written through a symlinked allowed folder', async () => {
+    const link = join(outside, 'root-link');
+    await symlink(root, link);
+    const viaLink = createNodeImageDecoder({ allowedRoot: link });
+    expect(await viaLink({ kind: 'filePath', path: 'b.jpg' })).toMatchObject({ width: 10, height: 4 });
+    expect(await viaLink({ kind: 'filePath', path: join(link, 'b.jpg') })).toMatchObject({ width: 10, height: 4 });
+  });
   it('reports a missing file with a descriptive error', async () => {
     await expect(decode()({ kind: 'filePath', path: join(root, 'nope.png') })).rejects.toThrow(/not found/i);
   });

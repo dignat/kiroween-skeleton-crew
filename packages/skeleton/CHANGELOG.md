@@ -10,6 +10,8 @@ and the project uses [Semantic Versioning](https://semver.org/). Versions before
 - `skeleton-agents` command (`init`, `generate`, `check`) for the same job from the shell. `check` exits 1 when a generated file is out of date. It merges into an existing `.mcp.json` or `.cursor/mcp.json` and keeps servers you added.
 
 ### Changed
+- `app-agent.template.md` tells the model that the detector can be wrong: report what it found, not what the image shows, say "not detected" for a missing object, and do not claim a class is unsupported unless a tool says so. Found in a local-model test, where the model said `laptop` was not a detector class when it is.
+- `createNodeImageDecoder` gives one error for a path that is missing, unreadable or outside `allowedRoot`: `File not found, not readable, or outside the allowed folder: <path>`. Before, it said "outside the allowed folder" only for files that exist, so a caller could tell whether an image existed outside the folder, and the message included the real path of `allowedRoot`. The path text is now checked before the disk is read, and symlinks that lead out are still refused.
 - `agent-template/app-agent.template.json` is now `agent-template/app-agent.template.md`, an `AGENT.md` spec. Fill it, then run `skeleton-agents generate`.
 - `app-generator.template.json` is now `app-generator.template.md`, an `AGENT.md` spec, so the generator itself works in Kiro, Claude Code, Cursor and as a plain prompt. It writes `agents/<name>/AGENT.md` and runs `pnpm exec skeleton-agents generate`, instead of writing the Kiro agent JSON itself. It can no longer write under `.kiro/agents/`.
 

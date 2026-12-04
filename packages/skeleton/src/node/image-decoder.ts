@@ -1,7 +1,7 @@
 // Node-only. Do not import this file from the browser-safe entry point.
 
 import { readFile, realpath, stat } from 'node:fs/promises';
-import { extname, isAbsolute, relative, resolve } from 'node:path';
+import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import jpeg from 'jpeg-js';
 import { PNG } from 'pngjs';
 import type { ImageDecoder, PixelImage } from '../detector/pixel-image.js';
@@ -64,6 +64,11 @@ function decodeJpeg(bytes: Buffer, maxMegapixels: number): PixelImage {
   }
 }
 
+/** True when `path` is `root` itself or below it. Compares path text only; it does not touch the disk. */
+function isInside(root: string, path: string): boolean {
+  const rel = relative(root, path);
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
 /** Creates the ImageDecoder that Node apps pass to the model adapters. */
 export function createNodeImageDecoder(options: NodeImageDecoderOptions): ImageDecoder {
   const maxFileBytes = options.maxFileBytes ?? 25 * 1024 * 1024;
@@ -74,18 +79,30 @@ export function createNodeImageDecoder(options: NodeImageDecoderOptions): ImageD
     if (!SUPPORTED_EXTENSIONS.has(extname(path).toLowerCase())) {
       throw new UnsupportedImageError(`Unsupported file type "${extname(path) || path}": only .jpg, .jpeg and .png are supported.`);
     }
+    // One message for "missing", "unreadable" and "outside the folder", so a caller (often a model that
+    // an injected prompt may be steering) cannot learn whether a file exists outside the allowed folder,
+    // and the message never contains the allowed folder's real location.
+    const refuse = () => new ImageAccessError(`File not found, not readable, or outside the allowed folder: ${path}`);
+    const rootResolved = resolve(options.allowedRoot);
     let rootReal: string;
+    try {
+      rootReal = await realpath(rootResolved);
+    } catch {
+      throw refuse();
+    }
+    // Check the path text first, before touching the disk, so a path outside the folder is refused
+    // the same way whether or not the file exists. Both forms of the root count, in case the root
+    // itself is reached through a symlink (for example /tmp on macOS).
+    const target = resolve(rootReal, path);
+    if (!isInside(rootReal, target) && !isInside(rootResolved, target)) throw refuse();
+    // A symlink inside the folder can still lead out, so check again after resolving links.
     let fileReal: string;
     try {
-      rootReal = await realpath(resolve(options.allowedRoot));
-      fileReal = await realpath(resolve(rootReal, path));
+      fileReal = await realpath(target);
     } catch {
-      throw new ImageAccessError(`File not found or not readable: ${path}`);
+      throw refuse();
     }
-    const rel = relative(rootReal, fileReal);
-    if (rel.startsWith('..') || isAbsolute(rel)) {
-      throw new ImageAccessError(`Path is outside the allowed folder (${options.allowedRoot}): ${path}`);
-    }
+    if (!isInside(rootReal, fileReal)) throw refuse();
     const info = await stat(fileReal);
     if (!info.isFile()) throw new ImageAccessError(`Not a file: ${path}`);
     if (info.size > maxFileBytes) {
